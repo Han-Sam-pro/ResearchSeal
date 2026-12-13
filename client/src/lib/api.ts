@@ -1,4 +1,5 @@
-export const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000/api'
+// Lokal: backend di port 4000. Production (Vercel): API berada di domain yang sama (/api).
+export const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:4000/api' : '/api')
 export function getToken() { return sessionStorage.getItem('researchseal_token') }
 export function setToken(token: string | null) { token ? sessionStorage.setItem('researchseal_token', token) : sessionStorage.removeItem('researchseal_token') }
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {

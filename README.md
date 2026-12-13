@@ -505,6 +505,29 @@ Pengguna biasa dapat mendaftar melalui halaman registrasi. Akun baru memperoleh 
 
 ---
 
+### 11.8 Deploy ke Vercel
+
+Project ini siap di-deploy ke Vercel sebagai satu project: frontend (Vite) disajikan sebagai file statis dan backend Express berjalan sebagai Vercel Function di `api/index.js`. Frontend dan API berada di domain yang sama, jadi tidak perlu mengatur `VITE_API_URL`.
+
+| File | Fungsi |
+|---|---|
+| `vercel.json` | Build command, output `client/dist`, rewrite `/api/*` ke function, dan fallback SPA ke `index.html` |
+| `api/index.js` | Entry point function yang mengimpor `server/src/app.js` |
+| `server/src/app.js` | Aplikasi Express (dipakai lokal maupun di Vercel) |
+| `server/src/index.js` | Runner lokal (`npm run dev`) |
+
+Environment Variables yang wajib diisi di Vercel (Project → Settings → Environment Variables):
+
+| Key | Isi |
+|---|---|
+| `DATABASE_URL` | Connection string Neon (pooled) dengan `sslmode=verify-full` |
+| `JWT_SECRET` | String acak minimal 32 karakter |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME` | Akun admin awal (password minimal 12 karakter) |
+| `CLIENT_ORIGIN` | URL production, mis. `https://researchseal.vercel.app` |
+| `NODE_ENV` | `production` |
+
+Tabel database dan akun admin dibuat otomatis saat request API pertama. Setiap `git push` ke branch `main` akan memicu deploy ulang secara otomatis.
+
 ## 12. Skenario Pengujian
 
 Tiga skenario berikut merupakan pengujian utama untuk mendemonstrasikan fungsi SHA-256 dan ECDSA.
@@ -572,6 +595,8 @@ Tiga skenario berikut merupakan pengujian utama untuk mendemonstrasikan fungsi S
 
 ```text
 researchseal/
+├── api/index.js               # Entry point Vercel Function (backend)
+├── vercel.json                # Konfigurasi deploy Vercel
 ├── client/                    # Frontend React + TypeScript + Vite
 │   ├── src/
 │   │   ├── lib/
@@ -586,7 +611,8 @@ researchseal/
 ├── server/                    # Backend Node.js + Express
 │   ├── src/
 │   │   ├── db.js              # Koneksi dan inisialisasi schema PostgreSQL
-│   │   └── index.js           # Auth, public key, history, dan admin API
+│   │   ├── app.js             # Auth, public key, history, dan admin API (Express)
+│   │   └── index.js           # Runner lokal (app.listen)
 │   ├── .env.example
 │   └── package.json
 ├── docs/                      # Dokumen tugas dan SRS
