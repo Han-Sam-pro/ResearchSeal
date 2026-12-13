@@ -1,4 +1,4 @@
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000/api'
+export const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000/api'
 export function getToken() { return sessionStorage.getItem('researchseal_token') }
 export function setToken(token: string | null) { token ? sessionStorage.setItem('researchseal_token', token) : sessionStorage.removeItem('researchseal_token') }
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {

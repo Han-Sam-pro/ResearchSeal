@@ -123,7 +123,7 @@ Akun baru yang melakukan registrasi otomatis memperoleh peran `researcher`. Admi
 | Frontend | React, TypeScript, Vite | Antarmuka, pemilihan file, alur pengguna, dan tampilan hasil |
 | Kriptografi sisi klien | Web Crypto API | Generate key pair, SHA-256, ECDSA signing, dan ECDSA verification |
 | Backend | Node.js, Express | REST API, autentikasi, validasi input, dan pengelolaan metadata |
-| Database | PostgreSQL | Menyimpan akun, public key, signature record, verification record, dan audit log |
+| Database | PostgreSQL (Neon serverless atau lokal) | Menyimpan akun, public key, signature record, verification record, dan audit log |
 | Container database | Docker Compose | Menjalankan PostgreSQL untuk pengembangan lokal |
 
 ### 4.2 Diagram Arsitektur
@@ -397,7 +397,7 @@ File dokumen asli tidak disimpan di backend. Ketika signing berhasil, aplikasi m
 
 - Node.js 20 atau lebih baru.
 - npm 10 atau lebih baru.
-- Docker Desktop (untuk menjalankan PostgreSQL) atau PostgreSQL 13+ yang dapat diakses.
+- Database PostgreSQL 13+: **Neon** (cloud, tanpa Docker) atau Docker Desktop untuk PostgreSQL lokal.
 - Browser modern yang mendukung Web Crypto API (misalnya Chrome, Edge, Firefox, atau Safari versi modern).
 - Web Crypto API memerlukan secure context. `localhost` diperbolehkan untuk pengembangan; deployment harus menggunakan HTTPS.
 
@@ -406,6 +406,8 @@ File dokumen asli tidak disimpan di backend. Ketika signing berhasil, aplikasi m
 Ekstrak ZIP, kemudian buka terminal pada folder root `researchseal` (folder yang berisi `package.json` dan `docker-compose.yml`).
 
 ### 11.3 Buat File Environment
+
+> Jika `server/.env` sudah ada (misalnya sudah berisi koneksi Neon), **jangan** salin ulang dari `.env.example` karena akan menimpanya. Cukup periksa nilainya.
 
 Salin file contoh environment backend:
 
@@ -439,7 +441,23 @@ VITE_API_URL=http://localhost:4000/api
 
 Jika dibutuhkan, salin menjadi `client/.env` dan sesuaikan alamat API.
 
-### 11.4 Jalankan PostgreSQL
+### 11.4 Siapkan Database
+
+#### Pilihan A — Neon (direkomendasikan, tanpa Docker)
+
+1. Buka <https://console.neon.tech>, pilih project **researchseal**, lalu klik **Connect**.
+2. Pilih database `researchseal`, aktifkan *Connection pooling*, salin connection string.
+3. Tempel ke `server/.env` sebagai `DATABASE_URL` dan ganti akhiran `sslmode=require&channel_binding=require` menjadi `sslmode=verify-full`:
+
+```env
+DATABASE_URL=postgresql://USER:PASSWORD@ep-xxxx-pooler.ap-southeast-1.aws.neon.tech/researchseal?sslmode=verify-full
+```
+
+`verify-full` memastikan sertifikat TLS Neon diverifikasi dan menghindari peringatan keamanan driver `pg`. Tabel dibuat otomatis saat backend pertama kali berjalan (`CREATE TABLE IF NOT EXISTS`). Lewati langkah Docker di bawah jika memakai Neon.
+
+> Compute Neon dapat *suspend* saat idle. Permintaan pertama setelah idle bisa butuh beberapa detik; backend sudah diatur dengan timeout koneksi 15 detik dan tidak akan crash ketika Neon memutus koneksi idle.
+
+#### Pilihan B — PostgreSQL lokal via Docker
 
 Pastikan Docker Desktop berjalan, lalu jalankan dari folder root project:
 
@@ -590,7 +608,7 @@ Authorization: Bearer <JWT_TOKEN>
 
 | Method | Endpoint | Fungsi |
 |---|---|---|
-| GET | `/api/health` | Memeriksa status backend |
+| GET | `/api/health` | Memeriksa status backend dan koneksi database (`503` jika database tidak terjangkau) |
 | POST | `/api/auth/register` | Registrasi akun researcher |
 | POST | `/api/auth/login` | Login dan memperoleh JWT |
 | GET | `/api/auth/me` | Mendapatkan profil sesi aktif |
@@ -621,6 +639,13 @@ Pastikan `server/.env` sudah dibuat dan `JWT_SECRET` memiliki minimal 32 karakte
 - Periksa port `5432` tidak sedang digunakan aplikasi PostgreSQL lain.
 - Pastikan `DATABASE_URL` pada `server/.env` sesuai dengan user, password, host, port, dan nama database.
 
+### Gagal terhubung ke Neon
+
+- Pastikan `DATABASE_URL` memakai host dengan akhiran `-pooler` dan diakhiri `sslmode=verify-full`.
+- Buka <http://localhost:4000/api/health>; nilai `"database":"error"` berarti koneksi ke Neon gagal.
+- Jika password role pernah di-reset di Neon Console, salin ulang connection string.
+- Jaringan kampus/kantor yang memblokir port 5432 akan menggagalkan koneksi; coba jaringan lain.
+
 ### Web Crypto API tidak tersedia
 
 Buka aplikasi melalui browser modern pada `http://localhost:5173` atau domain HTTPS. Web Crypto API memerlukan secure context.
@@ -638,6 +663,19 @@ Verifikasi memeriksa byte file, bukan hanya tampilan visual. Pastikan dokumen ya
 Gunakan file `.signature.json` yang dihasilkan ResearchSeal dan pastikan properti `schema` bernilai `researchseal.signature.v1`. Jangan mengubah nilai hash, signature, fingerprint, atau public key di dalam file.
 
 ---
+
+## Catatan Perubahan v1.0.1
+
+- **Perbaikan kritis:** `client/src/App.tsx` tidak memiliki `export default`, sehingga `npm run build` gagal dan halaman kosong di mode dev.
+- **Backend tidak lagi crash** ketika database memutus koneksi idle (penting untuk Neon); ditambahkan handler `pool.on('error')`, timeout koneksi, dan pesan error yang jelas saat startup.
+- **SSL database aman:** sertifikat server diverifikasi (sebelumnya `rejectUnauthorized: false`).
+- **Dukungan Neon** di `server/.env.example` dan README.
+- ID tidak valid pada `PATCH /api/keys/:id/revoke` dan `PATCH /api/admin/users/:id` kini menghasilkan `400`, bukan `500`.
+- Rate limit hanya untuk login/registrasi; `GET /api/auth/me` tidak lagi ikut terbatasi saat halaman sering dimuat ulang.
+- `/api/health` ikut memeriksa koneksi database.
+- Kegagalan menyimpan riwayat signing/verifikasi kini ditampilkan sebagai peringatan (sebelumnya diam-diam diabaikan).
+- Link internal Dashboard memakai React Router (tanpa reload penuh halaman).
+- File `.env.example` di root dihapus karena Vite membaca `client/.env`, bukan root.
 
 ## Lisensi dan Catatan Penggunaan
 

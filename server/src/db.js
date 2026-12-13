@@ -1,9 +1,39 @@
 import pg from 'pg'
 const { Pool } = pg
-export const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined })
 
-export async function initializeDatabase() {
-  await pool.query(`
+const connectionString = process.env.DATABASE_URL
+if (!connectionString) {
+  console.error('DATABASE_URL wajib diisi. Salin server/.env.example ke server/.env lalu isi connection string PostgreSQL / Neon.')
+  process.exit(1)
+}
+
+// SSL:
+// - Neon / cloud: cukup tulis sslmode=verify-full (atau require) di DATABASE_URL.
+//   Parameter sslmode di URL selalu didahulukan oleh driver pg.
+// - DATABASE_SSL=true dipakai jika URL tidak memuat sslmode.
+//   Sertifikat server tetap diverifikasi, kecuali DATABASE_SSL_REJECT_UNAUTHORIZED=false
+//   (hanya untuk server dengan sertifikat self-signed, jangan untuk Neon).
+const urlHasSslMode = /[?&]sslmode=/i.test(connectionString)
+const ssl = !urlHasSslMode && process.env.DATABASE_SSL === 'true'
+  ? { rejectUnauthorized: process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false' }
+  : undefined
+
+export const pool = new Pool({
+  connectionString,
+  ssl,
+  max: Number(process.env.DATABASE_POOL_MAX || 10),
+  idleTimeoutMillis: 30_000,
+  // Neon dapat butuh beberapa detik untuk membangunkan compute yang sedang suspend.
+  connectionTimeoutMillis: Number(process.env.DATABASE_CONNECT_TIMEOUT_MS || 15_000)
+})
+
+// Tanpa handler ini, koneksi idle yang diputus server (mis. Neon compute suspend/scale-to-zero)
+// memicu event 'error' yang tidak ditangani dan membuat proses Node berhenti.
+pool.on('error', err => {
+  console.error('Koneksi database idle terputus; pool akan membuat koneksi baru saat dibutuhkan.', err.message)
+})
+
+export const SCHEMA_SQL = `
     CREATE TABLE IF NOT EXISTS users (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       full_name VARCHAR(140) NOT NULL,
@@ -61,5 +91,9 @@ export async function initializeDatabase() {
       status VARCHAR(20) NOT NULL DEFAULT 'success',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
-  `)
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor_id, created_at DESC);
+`
+
+export async function initializeDatabase() {
+  await pool.query(SCHEMA_SQL)
 }

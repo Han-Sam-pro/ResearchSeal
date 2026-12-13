@@ -18,8 +18,9 @@ if (JWT_SECRET.length < 32) {
 app.use(helmet())
 app.use(cors({ origin: (process.env.CLIENT_ORIGIN || 'http://localhost:5173').split(',').map(v => v.trim()), credentials: false }))
 app.use(express.json({ limit: '1mb' }))
-app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false }))
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false })
 
+const isUuid = v => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v || ''))
 const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next)
 const publicUser = row => ({ id: row.id, full_name: row.full_name, email: row.email, role: row.role, is_active: row.is_active, created_at: row.created_at })
 const signToken = user => jwt.sign({ sub: user.id, role: user.role }, JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES_IN || '8h' })
@@ -40,9 +41,13 @@ const adminOnly = (req, res, next) => req.user?.role === 'admin' ? next() : res.
 const fingerprintFor = jwk => createHash('sha256').update(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })).digest('hex')
 const validPublicJwk = jwk => jwk && jwk.kty === 'EC' && jwk.crv === 'P-256' && typeof jwk.x === 'string' && typeof jwk.y === 'string' && !('d' in jwk)
 
-app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'ResearchSeal API', time: new Date().toISOString() }))
+app.get('/api/health', asyncRoute(async (_req, res) => {
+  let database = 'ok'
+  try { await pool.query('SELECT 1') } catch { database = 'error' }
+  res.status(database === 'ok' ? 200 : 503).json({ status: database === 'ok' ? 'ok' : 'degraded', database, service: 'ResearchSeal API', time: new Date().toISOString() })
+}))
 
-app.post('/api/auth/register', asyncRoute(async (req, res) => {
+app.post('/api/auth/register', authLimiter, asyncRoute(async (req, res) => {
   const { full_name, email, password } = req.body || {}
   if (!full_name?.trim() || !email?.trim() || !password) return res.status(400).json({ error: 'Nama, email, dan kata sandi wajib diisi.' })
   if (full_name.trim().length > 140 || !/^\S+@\S+\.\S+$/.test(email) || password.length < 10) return res.status(400).json({ error: 'Gunakan email yang valid dan kata sandi minimal 10 karakter.' })
@@ -54,7 +59,7 @@ app.post('/api/auth/register', asyncRoute(async (req, res) => {
   } catch (e) { if (e.code === '23505') return res.status(409).json({ error: 'Email sudah terdaftar.' }); throw e }
 }))
 
-app.post('/api/auth/login', asyncRoute(async (req, res) => {
+app.post('/api/auth/login', authLimiter, asyncRoute(async (req, res) => {
   const { email, password } = req.body || {}
   if (!email || !password) return res.status(400).json({ error: 'Email dan kata sandi wajib diisi.' })
   const { rows } = await pool.query('SELECT * FROM users WHERE email=$1', [String(email).toLowerCase().trim()])
@@ -95,8 +100,9 @@ app.post('/api/keys', auth, asyncRoute(async (req, res) => {
   res.status(201).json({ key: rows[0] })
 }))
 app.patch('/api/keys/:id/revoke', auth, asyncRoute(async (req, res) => {
-  const { rows } = await pool.query('UPDATE public_keys SET status=\'revoked\',revoked_at=NOW() WHERE id=$1 AND (owner_id=$2 OR $3=\'admin\') RETURNING *', [req.params.id, req.user.id, req.user.role])
-  if (!rows[0]) return res.status(404).json({ error: 'Kunci tidak ditemukan atau bukan milik Anda.' })
+  if (!isUuid(req.params.id)) return res.status(400).json({ error: 'ID kunci tidak valid.' })
+  const { rows } = await pool.query('UPDATE public_keys SET status=\'revoked\',revoked_at=NOW() WHERE id=$1 AND status=\'active\' AND (owner_id=$2 OR $3=\'admin\') RETURNING *', [req.params.id, req.user.id, req.user.role])
+  if (!rows[0]) return res.status(404).json({ error: 'Kunci tidak ditemukan, sudah dicabut, atau bukan milik Anda.' })
   await audit(req.user.id, 'key.revoked', 'public_key', rows[0].id)
   res.json({ key: rows[0] })
 }))
@@ -141,6 +147,7 @@ app.get('/api/admin/keys', auth, adminOnly, asyncRoute(async (_req, res) => {
   res.json({ keys: rows })
 }))
 app.patch('/api/admin/users/:id', auth, adminOnly, asyncRoute(async (req, res) => {
+  if (!isUuid(req.params.id)) return res.status(400).json({ error: 'ID pengguna tidak valid.' })
   const { role, is_active } = req.body || {}
   if (!['researcher','reviewer','admin'].includes(role) || typeof is_active !== 'boolean') return res.status(400).json({ error: 'Role atau status akun tidak valid.' })
   if (req.params.id === req.user.id && (!is_active || role !== 'admin')) return res.status(400).json({ error: 'Administrator tidak dapat menonaktifkan atau menurunkan peran akunnya sendiri.' })
@@ -168,6 +175,12 @@ async function seedAdmin() {
   }
 }
 
-await initializeDatabase()
-await seedAdmin()
+try {
+  await initializeDatabase()
+  await seedAdmin()
+} catch (err) {
+  console.error('Gagal menyiapkan database. Periksa DATABASE_URL di server/.env (untuk Neon gunakan sslmode=verify-full).')
+  console.error(err.message)
+  process.exit(1)
+}
 app.listen(PORT, () => console.log(`ResearchSeal API berjalan di http://localhost:${PORT}`))
